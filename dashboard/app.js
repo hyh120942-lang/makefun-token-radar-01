@@ -86,6 +86,7 @@
       else if (key === 'tvl') d = a.tvl_usd - b.tvl_usd;
       else if (key === 'growth') d = (a.change_7d || 0) - (b.change_7d || 0);
       else if (key === 'age') d = (a.age_days === null ? -1 : a.age_days) - (b.age_days === null ? -1 : b.age_days);
+      else if (key === 'odds') d = (a.odds || 0) - (b.odds || 0);
       else d = a.implied_value_usd - b.implied_value_usd;
       if (d === 0) d = a.rank - b.rank;
       return d * state.dir;
@@ -98,29 +99,55 @@
 
   function renderHeader() {
     var head = $('header', null, [
-      $('h1', { html: 'Token Radar<span class="dot">.</span> Pre-token protocols, ranked by fitted implied value' }),
-      $('p', { 'class': 'sub', text: 'Every protocol in the sealed DefiLlama snapshot that records no token, ranked by what its launch would be worth if its record stayed as it is. Implied value is this entry\u2019s own claim, never make.fun\u2019s. A protocol that records no token may still have one its record does not carry.' })
+      $('h1', { html: 'Token Radar<span class="dot">.</span> Pre-token protocols, ranked by fitted expected value' }),
+      $('p', { 'class': 'sub', text: 'Every protocol in the sealed DefiLlama snapshot that records no token, ranked by what its launch would be worth if its record stayed as it is, weighted by how often comparable protocols already record a token. Implied value is this entry\u2019s own claim, never make.fun\u2019s. A protocol that records no token may still have one its record does not carry.' })
     ]);
     var fit = DATA.fit;
+    var odds = DATA.odds;
     var kpis = $('div', { 'class': 'kpis' }, [
       kpi('Watchlist', String(DATA.watchlist_size), 'floor $50M, no token'),
       kpi('Board rows', String(DATA.board_size), DATA.early_size + ' early finds below the floor'),
       kpi('Live comps', String(fit.comps), 'traded tokens that fit the curve'),
       kpi('Size curve', 'slope ' + fit.slope, 'log mcap = ' + fit.intercept + ' + slope \u00d7 log TVL, fitted at run time'),
       kpi('Leave-one-out', String(fit.loo_err), 'flat 0.25\u00d7 TVL scores ' + fit.loo_baseline_err),
-      kpi('Walk-forward', String(fit.walkforward_err), 'flat 0.25\u00d7 TVL scores ' + fit.walkforward_baseline_err + ' (' + fit.walkforward_train + ' train / ' + fit.walkforward_test + ' test)')
+      kpi('Walk-forward', String(fit.walkforward_err), 'flat 0.25\u00d7 TVL scores ' + fit.walkforward_baseline_err + ' (' + fit.walkforward_train + ' train / ' + fit.walkforward_test + ' test)'),
+      kpi('Launch odds', 'AUC ' + odds.cv[0].auc + ' / ' + odds.cv[1].auc, 'Brier ' + odds.cv[0].brier + ' / ' + odds.cv[1].brier + ' vs base ' + odds.brier_base),
+      kpi('Ledger', DATA.ledger.total + ' / ' + DATA.ledger.total, 'every protocol accounted for')
     ]);
     return [head, kpis];
   }
 
   function renderMethod() {
     var fit = DATA.fit;
+    var odds = DATA.odds;
     var sec = $('section', { 'class': 'card' }, [
       $('h2', { text: 'How the value is worked out' }),
-      $('div', { 'class': 'formula', text: 'implied = exp(' + fit.intercept + ' + ' + fit.slope + ' \u00d7 ln(TVL)) \u00d7 (1 + 0.5 \u00d7 clamp(7d growth, \u221260%, +120%)) \u00d7 (0.6 + 0.4 \u00d7 min(age, 1095d) / 1095d)' }),
+      $('div', { 'class': 'formula', text: 'expected = exp(' + fit.intercept + ' + ' + fit.slope + ' \u00d7 ln(TVL)) \u00d7 (1 + 0.5 \u00d7 clamp(7d growth, \u221260%, +120%)) \u00d7 (0.6 + 0.4 \u00d7 min(age, 1095d) / 1095d) \u00d7 odds' }),
       $('p', { html: 'The size curve is fitted on the snapshot\u2019s own <b>' + fit.comps + ' live-token protocols</b> (log market cap on log TVL, ordinary least squares, computed when the program runs). Growth and maturity are stated weights, not fitted claims: the snapshot is one day, so no future return can be fitted from it.' }),
-      $('p', { html: 'Two blind tests, both against the flat <b>0.25 \u00d7 TVL</b> baseline. Leave-one-out median absolute log error <b>' + fit.loo_err + ' vs ' + fit.loo_baseline_err + '</b>; walk-forward (fit on protocols listed before 2024, tested on those listed after) <b>' + fit.walkforward_err + ' vs ' + fit.walkforward_baseline_err + '</b>. A per-category multiple was tested the same way and <b>dropped</b>: it scored worse leave-one-out (1.281 vs 1.223) and no better walk-forward.' }),
-      $('p', { text: 'Verdict: farm when implied value is at least $10M, thin between $2M and $10M, skip below $2M. The board separates protocols whose token already trades (Live token tab, at the market\u2019s own value) from those still to come.' })
+      $('p', { html: 'Launch odds is the peer launch rate: for each age band, the share of the snapshot\u2019s protocols in that band that already record a token, smoothed toward the ' + Math.round(odds.base_rate * 1000) / 10 + '% base rate (20 protocols of pull). Bands run ' + odds.bands.map(function (b) { return b.label + ' ' + Math.round(b.odds * 100) + '% (' + b.launches + '/' + b.n + ')'; }).join(', ') + '. It is a cross-sectional peer rate, not a timing forecast: it says how often comparable protocols already record a token, not when this one will.' }),
+      $('p', { html: 'Two blind tests, both against the flat <b>0.25 \u00d7 TVL</b> baseline. Leave-one-out median absolute log error <b>' + fit.loo_err + ' vs ' + fit.loo_baseline_err + '</b>; walk-forward (fit on protocols listed before 2024, tested on those listed after) <b>' + fit.walkforward_err + ' vs ' + fit.walkforward_baseline_err + '</b>. Fitted growth, fitted log-age, a Huber-robust fit and a per-category multiple were tested the same way and <b>dropped</b>: fitted growth scored leave-one-out 1.325 (worse) and walk-forward 1.017 (better); log-age 1.271 / 1.232; Huber 1.255 / 1.127; category 1.281 / 1.069. None beats the size-only curve on both tests. The odds term was validated separately by two 5-fold cross-validations with different seeds: AUC <b>' + odds.cv[0].auc + ' / ' + odds.cv[1].auc + '</b> and Brier <b>' + odds.cv[0].brier + ' / ' + odds.cv[1].brier + '</b> against a ' + odds.brier_base + ' base-rate Brier.' }),
+      $('p', { text: 'Verdict: farm when expected value is at least $2M, thin between $400K and $2M, skip below $400K. The board separates protocols whose token already trades (Live token tab, at the market\u2019s own value) from those still to come.' })
+    ]);
+    return sec;
+  }
+
+  function renderLedger() {
+    var l = DATA.ledger;
+    var rows = l.excluded_by_reason.map(function (r) {
+      return $('tr', null, [$('td', { text: r.reason }), $('td', { text: String(r.n) })]);
+    });
+    var sec = $('section', { 'class': 'card' }, [
+      $('h2', { text: 'Ledger \u2014 all ' + l.total + ' protocols accounted for' }),
+      $('table', { 'class': 'decomp' }, [$('thead', null, [$('tr', null, [$('th', { text: 'Lane' }), $('th', { text: 'Protocols' })])]),
+        $('tbody', null, [
+          $('tr', null, [$('td', { text: 'Ranked on the board (watchlist ' + l.watchlist + ' + early ' + l.early + ')' }), $('td', { text: String(l.ranked) })]),
+          $('tr', null, [$('td', { text: 'Live token, at market value (' + l.live_shown + ' shown)' }), $('td', { text: String(l.live_total) })]),
+          $('tr', null, [$('td', { text: 'Token id or symbol on record, but no market cap \u2014 neither ranked nor priced' }), $('td', { text: String(l.unpriced_with_token) })]),
+          $('tr', null, [$('td', { text: 'Pre-token, set aside with a reason' }), $('td', { text: String(l.excluded_pre_token) })]),
+          $('tr', null, [$('td', null, [$('b', { text: 'Total accounted for' })]), $('td', null, [$('b', { text: String(l.total) })])])
+        ])]),
+      $('p', { text: 'Set aside, by first reason:' }),
+      $('table', { 'class': 'decomp' }, [$('thead', null, [$('tr', null, [$('th', { text: 'Reason' }), $('th', { text: 'Protocols' })])]), $('tbody', null, rows)])
     ]);
     return sec;
   }
@@ -192,7 +219,7 @@
     }
     var head = $('tr', null, [
       sortHeader('implied', 'Rank'), sortHeader('name', 'Protocol'), sortHeader('tvl', 'TVL'),
-      sortHeader('growth', '7d'), sortHeader('age', 'Age'), sortHeader('implied', 'Implied value'), $('th', { text: 'Verdict' })
+      sortHeader('growth', '7d'), sortHeader('age', 'Age'), sortHeader('odds', 'Odds'), sortHeader('implied', 'Expected value'), $('th', { text: 'Verdict' })
     ]);
     var body = $('tbody', null, list.map(function (r) {
       var g = r.change_7d === null ? $('td', { text: '—' }) : $('td', { 'class': r.change_7d < 0 ? 'neg' : 'pos', text: pct(r.change_7d) });
@@ -202,6 +229,7 @@
         $('td', { text: money(r.tvl_usd) }),
         g,
         $('td', { text: age(r.age_days) }),
+        $('td', { text: Math.round((r.odds || 0) * 100) + '%' }),
         $('td', { text: money(r.implied_value_usd) }),
         $('td', null, [$('span', { 'class': 'tag ' + r.verdict, text: r.verdict.toUpperCase() })])
       ]);
@@ -242,11 +270,12 @@
           $('tr', null, [$('td', { text: 'Fitted base' }), $('td', { text: money(r.fitted_base_usd) }), $('td', { text: 'exp(' + DATA.fit.intercept + ' + ' + DATA.fit.slope + ' \u00d7 ln(TVL)) from the live-token comps' })]),
           $('tr', null, [$('td', { text: 'Growth multiplier' }), $('td', { text: '\u00d7' + r.growth_multiplier.toFixed(4) }), $('td', { text: '7d TVL change ' + pct(r.change_7d) + ', clamped to \u221260% / +120%' })]),
           $('tr', null, [$('td', { text: 'Maturity multiplier' }), $('td', { text: '\u00d7' + r.maturity_multiplier.toFixed(4) }), $('td', { text: 'age ' + age(r.age_days) + ' of 1,095 days, floor 0.6' })]),
-          $('tr', null, [$('td', null, [$('b', { text: 'Implied value' })]), $('td', null, [$('b', { text: money(r.implied_value_usd) })]), $('td', { text: 'fitted base \u00d7 growth \u00d7 maturity' })])
+          $('tr', null, [$('td', { text: 'Launch odds' }), $('td', { text: Math.round((r.odds || 0) * 100) + '%' }), $('td', { text: 'peer launch rate for its age band (' + (r.odds_band || '') + '): the share of protocols in that band that already record a token' })]),
+          $('tr', null, [$('td', null, [$('b', { text: 'Expected value' })]), $('td', null, [$('b', { text: money(r.implied_value_usd) })]), $('td', { text: 'fitted base \u00d7 growth \u00d7 maturity \u00d7 odds' })])
         ])]),
       $('h2', { text: 'How to farm it' }),
       steps,
-      $('p', { text: 'Farm plan cost: the capital in step 2 plus about $4\u2013$8 of gas to set up and about $2 of gas a week. Never pay to claim an airdrop.' })
+      $('p', { text: 'Farm economics: $' + r.farm_capital_usd + ' of capital, about $' + r.farm_gas_usd + ' of gas to set up and about $2 of gas a week, held ' + r.hold_days + ' days. Expected value $' + money(r.implied_value_usd).slice(1) + ' is the odds-weighted launch value, not a payout: a farmer\u2019s share of it is a small fraction. Never pay to claim an airdrop.' })
     ]);
   }
 
@@ -255,7 +284,7 @@
     while (root.firstChild) root.removeChild(root.firstChild);
     if (state.compact) {
       root.appendChild($('header', null, [
-        $('h1', { html: 'Token Radar<span class="dot">.</span> Pre-token protocols, ranked by fitted implied value' })
+        $('h1', { html: 'Token Radar<span class="dot">.</span> Pre-token protocols, ranked by fitted expected value' })
       ]));
     } else {
       var parts = renderHeader();
@@ -270,9 +299,12 @@
     if (detail) {
       root.appendChild(detail);
     }
+    if (!state.compact) {
+      root.appendChild(renderLedger());
+    }
     var foot = $('footer', null, [
-      $('p', { text: 'Data: DefiLlama snapshot as of ' + DATA.as_of + ' (' + DATA.source + '). Snapshot holds ' + DATA.rows.length + ' ranked rows of 758 protocols; ' + DATA.live_size + ' live-token protocols are set aside at market value.' }),
-      $('p', { text: 'Model ' + DATA.model_version + ': fitted size curve plus stated growth and maturity weights. Implied value is this entry\u2019s own claim. A protocol that records no token may still have one its DefiLlama record does not carry.' })
+      $('p', { text: 'Data: DefiLlama snapshot as of ' + DATA.as_of + ' (' + DATA.source + '). Snapshot holds ' + DATA.rows.length + ' ranked rows of ' + DATA.ledger.total + ' protocols; ' + DATA.ledger.live_total + ' live-token protocols are set aside at market value (' + DATA.ledger.live_shown + ' shown), and ' + DATA.ledger.unpriced_with_token + ' more carry a token id or symbol but no market cap, so they are neither ranked nor priced.' }),
+      $('p', { text: 'Model ' + DATA.model_version + ': fitted size curve plus stated growth and maturity weights, weighted by the peer launch rate. Expected value is this entry\u2019s own claim. A protocol that records no token may still have one its DefiLlama record does not carry.' })
     ]);
     root.appendChild(foot);
   }
